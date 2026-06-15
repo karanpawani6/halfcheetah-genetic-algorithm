@@ -1,0 +1,340 @@
+import gymnasium as gym
+import numpy as np
+import matplotlib.pyplot as plt
+
+# ─── Environment ───────────────────────────────────────────────
+env = gym.make("HalfCheetah-v5")
+
+K = 5
+POP_SIZE = 20
+GENERATIONS = 30
+
+# ─── Initialization ────────────────────────────────────────────
+def random_chromosomes(K):
+    keyframes = list()
+    for _ in range(K):
+        torques = np.random.uniform(-1, 1, 6)
+        duration = np.random.randint(10, 51)
+        keyframes.append(np.append(torques, duration))
+    return keyframes
+
+def POPULATION():
+    pop = []
+
+    # starter chromosome from teacher
+    starter = [
+        np.array([-0.10,  0.05, -0.08,  0.12, -0.06,  0.03, 25]),
+        np.array([ 0.20, -0.15,  0.30, -0.10,  0.25, -0.05, 40]),
+        np.array([ 0.80, -0.40,  0.60, -0.30,  0.50, -0.20, 15]),
+        np.array([ 0.50, -0.20,  0.40, -0.15,  0.30, -0.10, 20]),
+        np.array([ 0.10,  0.00, -0.10,  0.05, -0.05,  0.02, 30])
+    ]
+    pop.append(starter)
+
+    for _ in range(POP_SIZE - 1):
+        pop.append(random_chromosomes(K))
+    return pop
+
+# ─── Fitness ───────────────────────────────────────────────────
+def compute_fitness(population):
+    fitness_scores = []
+    for chromosome_index in range(len(population)):
+        observation, info = env.reset()
+        keyframe_index = 0
+        remaining_steps = int(population[chromosome_index][keyframe_index][-1])
+        episode_reward = 0
+
+        while True:
+            action = population[chromosome_index][keyframe_index][:-1]
+            observation, reward, terminated, truncated, info = env.step(action)
+            episode_reward += reward
+            remaining_steps -= 1
+            if remaining_steps == 0:
+                keyframe_index = (keyframe_index + 1) % K
+                remaining_steps = int(population[chromosome_index][keyframe_index][-1])
+
+            if terminated or truncated:
+                print(f"  Chromosome {chromosome_index} reward: {episode_reward:.2f}")
+                fitness_scores.append(episode_reward)
+                break
+
+    return fitness_scores
+
+# ─── Parent Selection ──────────────────────────────────────────
+def fitness_proportional_selection(fitness_scores):
+    min_score = min(fitness_scores)
+    shifted = [f - min_score + 1 for f in fitness_scores]
+    total = sum(shifted)
+    probabilities = [s / total for s in shifted]
+    selected_indices = np.random.choice(
+        len(fitness_scores),
+        size=6,
+        replace=False,
+        p=probabilities
+    )
+    return selected_indices
+
+def Binary_selecion(fitness_scores):
+    selected_indices = []
+    for _ in range(6):
+        idx1, idx2 = np.random.choice(len(fitness_scores), size=2, replace=False)
+        if fitness_scores[idx1] > fitness_scores[idx2]:
+            selected_indices.append(idx1)
+        else:
+            selected_indices.append(idx2)
+    return selected_indices
+
+def truncation_selection(fitness_scores, percentage=0.5):
+    k = int(len(fitness_scores) * percentage)
+    sorted_indices = np.argsort(fitness_scores)[::-1]
+    selected_indices = sorted_indices[:k]
+    return selected_indices
+
+# ─── Crossover ─────────────────────────────────────────────────
+def single_point_crossover(parent1, parent2):
+    point = np.random.randint(1, len(parent1))
+    child1 = parent1[:point] + parent2[point:]
+    child2 = parent2[:point] + parent1[point:]
+    return child1, child2
+
+def uniform_crossover(parent1, parent2):
+    child1 = []
+    child2 = []
+    for j in range(len(parent1)):
+        coin = np.random.rand()
+        if coin > 0.5:
+            child1.append(parent1[j].copy())
+            child2.append(parent2[j].copy())
+        else:
+            child1.append(parent2[j].copy())
+            child2.append(parent1[j].copy())
+    return child1, child2
+
+def produce_offspring(selected_indices, population):
+    offspring = []
+
+    while len(offspring) < POP_SIZE:
+        for i in range(0, len(selected_indices) - 1, 2):
+            parent1 = population[selected_indices[i]]
+            parent2 = population[selected_indices[i + 1]]
+
+            # randomly switch between single point and uniform
+            if np.random.rand() > 0.5:
+                child1, child2 = single_point_crossover(parent1, parent2)
+            else:
+                child1, child2 = uniform_crossover(parent1, parent2)
+
+            offspring.append(child1)
+            offspring.append(child2)
+
+            if len(offspring) >= POP_SIZE:
+                break
+
+    return offspring[:POP_SIZE]
+
+def crossOver(selectionType, population, fitness_scores):
+    if selectionType == "1":
+        selected_indices = fitness_proportional_selection(fitness_scores)
+    elif selectionType == "2":
+        selected_indices = Binary_selecion(fitness_scores)
+    elif selectionType == "3":
+        selected_indices = truncation_selection(fitness_scores)
+    else:
+        print("select the correct method")
+        return []
+    return produce_offspring(selected_indices, population)
+
+# ─── Mutation — FIX: probability per gene like friend's code ───
+def mutate(chromosome):
+    for kf_idx in range(len(chromosome)):
+        for val_idx in range(7):
+            if np.random.rand() < 0.2:   # 20% chance per gene
+                if val_idx == 6:
+                    chromosome[kf_idx][val_idx] += np.random.randint(-5, 6)
+                    chromosome[kf_idx][val_idx] = np.clip(chromosome[kf_idx][val_idx], 10, 50)
+                else:
+                    chromosome[kf_idx][val_idx] += np.random.uniform(-0.2, 0.2)
+                    chromosome[kf_idx][val_idx] = np.clip(chromosome[kf_idx][val_idx], -1, 1)
+    return chromosome
+
+# ─── Survivor Selection ────────────────────────────────────────
+def tournament_survivor_selection(combined_population, combined_fitness):
+    next_generation = []
+    next_fitness = []
+    while len(next_generation) < POP_SIZE:
+        idx1, idx2 = np.random.choice(len(combined_population), size=2, replace=False)
+        if combined_fitness[idx1] > combined_fitness[idx2]:
+            winner = idx1
+        else:
+            winner = idx2
+        next_generation.append(combined_population[winner])
+        next_fitness.append(combined_fitness[winner])
+    return next_generation, next_fitness
+
+def proportional_survivor_selection(combined_population, combined_fitness):
+    min_score = min(combined_fitness)
+    shifted = [f - min_score + 1 for f in combined_fitness]
+    total = sum(shifted)
+    probabilities = [s / total for s in shifted]
+    selected_indices = np.random.choice(
+        len(combined_population),
+        size=POP_SIZE,
+        replace=False,
+        p=probabilities
+    )
+    next_generation = []
+    next_fitness = []
+    for i in selected_indices:
+        next_generation.append(combined_population[i])
+        next_fitness.append(combined_fitness[i])
+    return next_generation, next_fitness
+
+def truncation_survivor_selection(combined_population, combined_fitness):
+    sorted_indices = np.argsort(combined_fitness)[::-1]
+
+    # FIX — keep top 50% instead of 25% for more diversity
+    k = int(len(combined_population) * 0.5)
+    top_chromosomes = []
+    top_fitness = []
+    for i in sorted_indices[:k]:
+        top_chromosomes.append(combined_population[i])
+        top_fitness.append(combined_fitness[i])
+
+    next_generation = []
+    next_fitness = []
+    while len(next_generation) < POP_SIZE:
+        for i in range(len(top_chromosomes)):
+            next_generation.append(top_chromosomes[i])
+            next_fitness.append(top_fitness[i])
+            if len(next_generation) == POP_SIZE:
+                break
+    return next_generation, next_fitness
+
+def survivor_selection(selectionType, combined_population, combined_fitness):
+    if selectionType == "1":
+        return proportional_survivor_selection(combined_population, combined_fitness)
+    elif selectionType == "2":
+        return tournament_survivor_selection(combined_population, combined_fitness)
+    elif selectionType == "3":
+        return truncation_survivor_selection(combined_population, combined_fitness)
+    else:
+        print("select correct method")
+        return [], []
+
+# ─── Save Best Keyframes ───────────────────────────────────────
+def save_best_keyframes(best_chromosome, filename="best_keyframes.txt"):
+    with open(filename, "w") as f:
+        f.write(f"{K}\n")
+        for keyframe in best_chromosome:
+            values = ", ".join([str(round(v, 4)) for v in keyframe])
+            f.write(values + "\n")
+    print(f"  Best keyframes saved to {filename}")
+
+# ─── Single Combination Run ────────────────────────────────────
+def run_combination(selectionType, survivorType, label):
+    print(f"\n{'='*55}")
+    print(f"Running: {label}")
+    print(f"{'='*55}")
+
+    parents = POPULATION()
+    parents_fitness = compute_fitness(parents)
+
+    best_rewards = []
+    best_chromosome = None
+    best_reward_ever = float('-inf')
+
+    for generation in range(GENERATIONS):
+        print(f"\n  --- Generation {generation + 1} ---")
+
+        offspring = crossOver(selectionType, parents, parents_fitness)
+
+        for i in range(len(offspring)):
+            offspring[i] = mutate(offspring[i])
+
+        offspring_fitness = compute_fitness(offspring)
+
+        combined_population = parents + offspring
+        combined_fitness = parents_fitness + offspring_fitness
+
+        parents, parents_fitness = survivor_selection(
+            survivorType, combined_population, combined_fitness)
+
+        # elitism — protect best chromosome
+        if best_chromosome is not None:
+            worst_idx = parents_fitness.index(min(parents_fitness))
+            parents[worst_idx] = best_chromosome
+            parents_fitness[worst_idx] = best_reward_ever
+
+        generation_best = max(parents_fitness)
+
+        if generation_best > best_reward_ever:
+            best_reward_ever = generation_best
+            best_idx = parents_fitness.index(generation_best)
+            best_chromosome = parents[best_idx]
+            safe_label = label.replace(' ', '_').replace('+', 'and')
+            save_best_keyframes(best_chromosome, f"best_{safe_label}.txt")
+
+        best_rewards.append(best_reward_ever)
+        print(f"  Gen {generation+1} best: {generation_best:.2f} | Best ever: {best_reward_ever:.2f}")
+
+    return best_chromosome, best_rewards, best_reward_ever
+
+# ─── All 9 Combinations ────────────────────────────────────────
+combinations = [
+    # same method for both
+    {"selectionType": "1", "survivorType": "1", "label": "Proportional + Proportional"},
+    {"selectionType": "2", "survivorType": "2", "label": "Tournament + Tournament"},
+    {"selectionType": "3", "survivorType": "3", "label": "Truncation + Truncation"},
+    # mixed combinations
+    {"selectionType": "1", "survivorType": "2", "label": "Proportional + Tournament"},
+    {"selectionType": "1", "survivorType": "3", "label": "Proportional + Truncation"},
+    {"selectionType": "2", "survivorType": "1", "label": "Tournament + Proportional"},
+    {"selectionType": "2", "survivorType": "3", "label": "Tournament + Truncation"},
+    {"selectionType": "3", "survivorType": "1", "label": "Truncation + Proportional"},
+    {"selectionType": "3", "survivorType": "2", "label": "Truncation + Tournament"},
+]
+
+all_results = {}
+best_overall_chromosome = None
+best_overall_reward = float('-inf')
+best_overall_label = ""
+
+for combo in combinations:
+    best_chromosome, best_rewards, best_reward_ever = run_combination(
+        combo["selectionType"],
+        combo["survivorType"],
+        combo["label"]
+    )
+    all_results[combo["label"]] = best_rewards
+
+    if best_reward_ever > best_overall_reward:
+        best_overall_reward = best_reward_ever
+        best_overall_chromosome = best_chromosome
+        best_overall_label = combo["label"]
+
+env.close()
+
+# ─── Final Results ─────────────────────────────────────────────
+print(f"\n{'='*55}")
+print(f"FINAL RESULTS SUMMARY")
+print(f"{'='*55}")
+for label, rewards in all_results.items():
+    print(f"{label:40s} | Best: {max(rewards):.2f}")
+print(f"\nBest overall: {best_overall_label}")
+print(f"Best reward:  {best_overall_reward:.2f}")
+
+# save overall best
+save_best_keyframes(best_overall_chromosome, "best_keyframes.txt")
+
+# ─── Convergence Plot ──────────────────────────────────────────
+plt.figure(figsize=(14, 7))
+for label, rewards in all_results.items():
+    plt.plot(range(1, len(rewards) + 1), rewards, label=label)
+plt.xlabel("Generation")
+plt.ylabel("Best Reward Ever")
+plt.title("Convergence Plot — All 9 Selection Combinations")
+plt.legend(loc='upper left', fontsize=8)
+plt.grid(True)
+plt.tight_layout()
+plt.savefig("convergence_plot.png", dpi=150)
+plt.show()
